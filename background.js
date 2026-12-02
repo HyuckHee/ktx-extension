@@ -1,5 +1,9 @@
 // background.js - KTX 자동 예매 도우미
 
+// 카카오톡 알림 (config.js가 없어도 나머지 기능은 동작)
+try { importScripts('config.js'); } catch (e) { console.warn('[KTX BG] config.js 없음 — 카카오 알림 비활성'); }
+importScripts('kakao.js', 'telemetry.js');
+
 let searchInterval = null;
 let isRunning = false;
 let attemptCount = 0;
@@ -10,7 +14,7 @@ function saveLog(msg, level = '') {
   const t = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
   const entry = { msg: `[${t}] ${msg}`, type: level };
   logs.push(entry);
-  if (logs.length > 50) logs.shift();
+  if (logs.length > 300) logs.shift();
   chrome.storage.local.set({ ktxLogs: logs });
   // popup/extension page로 전송
   chrome.runtime.sendMessage({ type: 'log', text: msg, level }).catch(() => {});
@@ -28,6 +32,14 @@ function sendAttempt(n) {
 function stopSearch(reason = '중지됨') {
   if (!isRunning) return;
   isRunning = false;
+  // 사용 통계: 탐색 종료
+  chrome.storage.local.get('ktxStartAt').then(({ ktxStartAt }) => {
+    sendUsage('search_stop', {
+      attempts: attemptCount,
+      durationSec: ktxStartAt ? (Date.now() - ktxStartAt) / 1000 : null,
+      reason: String(reason).replace(/[^\p{L}\p{N} ]/gu, '').trim(),
+    });
+  });
   if (searchInterval) { clearInterval(searchInterval); searchInterval = null; }
   chrome.storage.local.set({ ktxRunning: false });
   saveLog(reason, 'warn');
@@ -139,7 +151,20 @@ async function doSearch() {
             }
 
             const isWaiting = box.classList.contains('wait') || box.classList.contains('yms_wait');
-            return { found: true, trainInfo: `${trainName} ${seatLabel} ${price}`, isWaiting };
+            // 알림용 상세 정보: 날짜(#startDate "2026-04-29(수) 01:00"), 구간·시간(h3 "서울 → 부산(05:13 ~ 07:50)")
+            const dateVal = document.querySelector('#startDate')?.value || '';
+            const date = (dateVal.match(/\d{4}-\d{2}-\d{2}\([^)]*\)/) || [''])[0];
+            const h3 = (tck.querySelector('.data_box h3')?.textContent || '').replace(/\s+/g, ' ').trim();
+            const tm = h3.match(/^(.*?)\(\s*(\d{2}:\d{2})\s*~\s*(\d{2}:\d{2})/);
+            const detail = {
+              date,
+              route: tm ? tm[1].trim() : '',
+              dep: tm ? tm[2] : (trainTimeText.match(/\d{2}:\d{2}/) || [''])[0],
+              arr: tm ? tm[3] : '',
+              train: trainName.replace(/^(\D+)(\d)/, '$1 $2'),
+              seat: seatLabel, price,
+            };
+            return { found: true, trainInfo: `${trainName} ${seatLabel} ${price}`, isWaiting, detail };
           }
         }
         return { found: false, message: `${tckLists.length}개 열차 확인 — 빈자리 없음` };
@@ -153,6 +178,7 @@ async function doSearch() {
 
     if (res?.found) {
       saveLog(`✅ 빈자리 발견: ${res.trainInfo}`, 'success');
+      chrome.storage.local.set({ ktxLastTrain: res.trainInfo, ktxLastWaiting: !!res.isWaiting, ktxLastDetail: res.detail || null });
       chrome.runtime.sendMessage({ type: 'found' }).catch(() => {});
       // 탐색 일시정지
       if (searchInterval) { clearInterval(searchInterval); searchInterval = null; }
@@ -164,7 +190,8 @@ async function doSearch() {
     } else {
       saveLog(res?.message || '빈자리 없음');
       if (!isRunning) return;
-      await chrome.tabs.sendMessage(tab.id, { action: 'refresh' }).catch(() => {});
+      // 브라우저 레벨 새로고침 (Ctrl+R과 동일)
+      await chrome.tabs.reload(tab.id).catch(e => saveLog(`새로고침 실패: ${e.message}`, 'error'));
     }
   } catch (err) {
     if (!isRunning) return;
@@ -177,11 +204,131 @@ async function doSearch() {
   }
 }
 
-function startSearch() {
+// 예약 완료 처리: ① 예약 기록 저장 ② 카톡 알림
+// 완료 감지가 두 곳이라 ktxHistorySaved / ktxKakaoSent 플래그로 중복 방지
+// 결제기한 등은 완료 페이지(content.js)가 'payInfo'로 보내줌 → 최대 10초 대기
+let _notifying = false;
+async function notifyReserved() {
+  if (_notifying) return;
+  _notifying = true;
+  try {
+    let r = await chrome.storage.local.get(['ktxKakaoSent', 'ktxHistorySaved']);
+    if (r.ktxKakaoSent && r.ktxHistorySaved) return;
+
+    for (let i = 0; i < 20; i++) {
+      if ((await chrome.storage.local.get('ktxPayItems')).ktxPayItems) break;
+      await new Promise(res => setTimeout(res, 500));
+    }
+    r = await chrome.storage.local.get(['ktxKakaoSent', 'ktxHistorySaved', 'ktxKakao', 'ktxLastTrain',
+      'ktxLastWaiting', 'ktxLastDetail', 'ktxPayItems', 'ktxAttempts']);
+
+    // ① 예약 기록 (카카오 연결 여부와 무관)
+    if (!r.ktxHistorySaved) {
+      await chrome.storage.local.set({ ktxHistorySaved: true });
+      try { await saveHistory(r); } catch (e) { saveLog(`기록 저장 실패: ${e.message}`, 'error'); }
+      // 사용 통계: 예약 성공
+      const d = r.ktxLastDetail || {}, it = pickReservedItem(r.ktxPayItems, d) || {};
+      sendUsage('reserved', {
+        reserveType: r.ktxLastWaiting ? '예약대기' : '예약',
+        train: it.train || d.train, date: it.date || d.date, route: it.route || d.route,
+        attempts: r.ktxAttempts || attemptCount,
+      });
+    }
+
+    // ② 카톡 알림
+    if (r.ktxKakaoSent || !r.ktxKakao) return; // 이미 보냄 / 카카오 미연결
+    await chrome.storage.local.set({ ktxKakaoSent: true });
+    try {
+      await kakaoSendMe(buildReservedText(r));
+      saveLog('📩 카카오톡 알림 전송 완료', 'success');
+    } catch (e) {
+      // 카톡 실패가 예약/알람 흐름을 막지 않도록 로그만 남김
+      saveLog(`📩 ${e.message}`, 'error');
+    }
+  } finally {
+    _notifying = false;
+  }
+}
+
+// 예약 기록: chrome.storage.local.ktxHistory (최신순, 최대 500건 ≈ 150KB — chrome.storage.local 한도 10MB 대비 여유)
+const HISTORY_MAX = 500;
+async function saveHistory(r) {
+  const d = r.ktxLastDetail || {};
+  const it = pickReservedItem(r.ktxPayItems, d) || {};
+  const entry = {
+    at: new Date().toISOString(),
+    type: r.ktxLastWaiting ? '예약대기' : '예약',
+    train: it.train || d.train || '',
+    date: it.date || d.date || '',
+    route: it.route || d.route || '',
+    dep: it.dep || d.dep || '',
+    arr: it.arr || d.arr || '',
+    seat: it.seat || d.seat || '',
+    price: d.price || '',
+    deadline: it.deadline || '',
+    attempts: r.ktxAttempts || 0,
+  };
+  const { ktxHistory = [] } = await chrome.storage.local.get('ktxHistory');
+  ktxHistory.unshift(entry);
+  await chrome.storage.local.set({ ktxHistory: ktxHistory.slice(0, HISTORY_MAX) });
+  saveLog(`📝 예약 기록 저장 (${entry.train} ${entry.date})`, 'info');
+  chrome.runtime.sendMessage({ type: 'historyUpdated' }).catch(() => {});
+}
+
+// 완료 페이지 목록에서 이번 예약 고르기: 열차번호+출발시각 일치 → 없으면 결제기한이 가장 늦은(=가장 최근) 건
+function pickReservedItem(items, d) {
+  if (!items?.length) return null;
+  const num = (d?.train || '').replace(/\D/g, '');
+  const hit = items.find(it => num && it.train.replace(/\D/g, '') === num && (!d.dep || it.dep === d.dep));
+  return hit || [...items].sort((a, b) => b.deadline.localeCompare(a.deadline))[0];
+}
+
+function minutesLeft(deadline) {
+  const m = deadline.match(/(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})/);
+  if (!m) return null;
+  const t = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  return Math.round((t - Date.now()) / 60000);
+}
+
+function buildReservedText(r) {
+  const d = r.ktxLastDetail || {};
+  const it = pickReservedItem(r.ktxPayItems, d) || {};
+  const waiting = !!r.ktxLastWaiting;
+  const date = it.date || d.date, dep = it.dep || d.dep, arr = it.arr || d.arr, route = it.route || d.route;
+
+  const lines = [waiting ? '🚄 KTX 예약대기 신청 완료!' : '🚄 KTX 예약 완료!', ''];
+  if (date)  lines.push(`📅 ${date}`);
+  if (dep)   lines.push(`🕐 ${dep} 출발${arr ? ` → ${arr} 도착` : ''}`);
+  if (route) lines.push(`📍 ${route}`);
+  lines.push(`🚆 ${[it.train || d.train, d.price].filter(Boolean).join(' · ') || r.ktxLastTrain || ''}`);
+  if (it.seat || d.seat) lines.push(`💺 ${it.seat || d.seat}`);
+  lines.push('');
+  if (it.deadline) {
+    const left = minutesLeft(it.deadline);
+    lines.push(`💳 결제기한: ${it.deadline}까지${left != null && left >= 0 ? ` (${left}분 남음)` : ''}`);
+  } else if (waiting) {
+    lines.push('💳 좌석 배정되면 코레일 안내에 따라 결제하세요.');
+  } else {
+    lines.push('💳 결제기한: 코레일 예약 화면에서 확인하세요.');
+  }
+  return lines.join('\n');
+}
+
+function startSearch(restored = false) {
   if (isRunning) stopSearch();
   isRunning = true;
   attemptCount = 0;
   logs.length = 0;
+  chrome.storage.local.set({ ktxKakaoSent: false, ktxHistorySaved: false, ktxPayItems: null });
+  // 사용 통계: 탐색 시작 (서비스 워커 재시작으로 복원된 경우는 제외)
+  if (!restored) {
+    chrome.storage.local.set({ ktxStartAt: Date.now() });
+    (async () => {
+      const { ktxKakao, ktxUser } = await chrome.storage.local.get(['ktxKakao', 'ktxUser']);
+      if (ktxKakao && !ktxUser) await kakaoSyncUser().catch(() => {}); // 업데이트 전 연결한 사용자
+      sendUsage('search_start');
+    })();
+  }
   saveLog('탐색 시작', 'info');
 
   doSearch();
@@ -467,9 +614,15 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     stopSearch('페이지 이동으로 자동 종료');
   }
 
+  // 완료 페이지에서 읽은 결제기한
+  if (msg.type === 'payInfo' && msg.items?.length) {
+    chrome.storage.local.set({ ktxPayItems: msg.items });
+  }
+
   // 예매 완료
   if (msg.type === 'reserved') {
     saveLog('🎉 예매 완료! 결제를 진행해주세요.', 'success');
+    notifyReserved();
     stopSearch('예매 완료로 자동 종료');
     // 시스템 알림
     // detail 탭에 직접 알람 소리 주입
@@ -524,6 +677,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (isRunning) {
       saveLog('🎉 예매 완료 페이지 감지 — 탐색 종료', 'success');
       stopSearch('예매 완료');
+      notifyReserved();
     }
     // 페이지 로드 완료 시 알람 주입
     if (changeInfo.status === 'complete') {
@@ -569,5 +723,20 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 // 재시작 시 복원
 chrome.storage.local.get(['ktxRunning'], (r) => {
-  if (r.ktxRunning) startSearch();
+  if (r.ktxRunning) startSearch(true);
+});
+
+// ── 카카오 연결/테스트 (popup.js → background) ──
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  const run = {
+    kakaoConnect:    async () => { await kakaoConnect(); return kakaoStatus(); },
+    kakaoDisconnect: async () => { await kakaoDisconnect(); return kakaoStatus(); },
+    kakaoStatus:     () => kakaoStatus(),
+    kakaoTest:       async () => { await kakaoSendMe('🚄 KTX 도우미 테스트 메시지입니다.\n예약되면 이렇게 알려드릴게요.'); return { ok: true }; },
+    kakaoRedirect:   async () => ({ uri: chrome.identity.getRedirectURL() }),
+  }[msg.action];
+  if (!run) return;
+  run().then(r => sendResponse({ ok: true, ...r }))
+       .catch(e => sendResponse({ ok: false, error: e.message }));
+  return true; // 비동기 응답
 });

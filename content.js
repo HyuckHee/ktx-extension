@@ -726,6 +726,81 @@
   // ── URL 변화 감지 (SPA 대응) ─────────────────────────
   let _lastUrl = location.href;
 
+  // ── 예약 완료 페이지: '환불(반환) 위약금 안내' 팝업 자동 닫기 ──
+  // 구조: .ReactModal__Content > .layerWrap > .tit_wrap h1.tit + button.btn_close
+  //       하단 .btnWrap button.btn_bn-blue('확인')
+  function closeRefundPopup() {
+    let closed = false;
+    document.querySelectorAll('.ReactModal__Content').forEach(modal => {
+      const title = modal.querySelector('.tit')?.textContent || '';
+      if (!title.includes('위약금')) return; // 다른 팝업은 건드리지 않음
+      const btn = modal.querySelector('.btnWrap .btn_bn-blue') || modal.querySelector('.btn_close');
+      if (btn) {
+        btn.click();
+        closed = true;
+        console.log('[KTX 도우미] 환불 위약금 안내 팝업 닫음');
+      }
+    });
+    return closed;
+  }
+
+  let _refundObserver = null;
+  function watchRefundPopup() {
+    if (_refundObserver) return;
+    closeRefundPopup(); // 이미 떠 있으면 바로 닫기
+    _refundObserver = new MutationObserver(() => closeRefundPopup());
+    _refundObserver.observe(document.body, { childList: true, subtree: true });
+    // 페이지 진입 후 15초 동안만 감시 (사용자가 직접 연 팝업은 닫지 않도록)
+    setTimeout(() => { _refundObserver?.disconnect(); _refundObserver = null; }, 15000);
+  }
+
+  // ── 예약 완료 페이지: 예약 정보 + 결제기한 읽어서 background로 전달 (카톡 알림용) ──
+  // 구조 (2026-12-02 확인):
+  //  .tckList
+  //   .flag_wrap  > .blind "KTX" / .num "001" / .dt "2026년12월05일(토)"
+  //   .data_box   > h3 "서울 → 부산 (05:13 ~ 07:50)"
+  //               > p.s_txt "일반실 18호차 4A (역방향)"
+  //               > p.r_txt "결제기한: 2026. 12. 02. 12:21"
+  // 미결제 예약이 여러 건이면 목록에 같이 나오므로 전부 보내고 background에서 고름
+  function readReservedItems() {
+    const items = [];
+    document.querySelectorAll('.tckList').forEach(li => {
+      const rTxt = Array.from(li.querySelectorAll('.r_txt')).map(e => e.textContent).find(t => t.includes('결제기한'));
+      if (!rTxt) return;
+      const m = rTxt.match(/(\d{4})\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})\s*\.?\s*(\d{1,2}):(\d{2})/);
+      const h3 = (li.querySelector('.data_box h3')?.textContent || '').replace(/\s+/g, ' ').trim();
+      const tm = h3.match(/^(.*?)\(\s*(\d{2}:\d{2})\s*~\s*(\d{2}:\d{2})/);
+      const pad = n => String(n).padStart(2, '0');
+      items.push({
+        train: [li.querySelector('.flag_wrap .blind')?.textContent, li.querySelector('.flag_wrap .num')?.textContent].filter(Boolean).join(' ').trim(),
+        date: (li.querySelector('.flag_wrap .dt')?.textContent || '').trim(),
+        route: tm ? tm[1].trim() : h3,
+        dep: tm ? tm[2] : '',
+        arr: tm ? tm[3] : '',
+        seat: (li.querySelector('.data_box .s_txt')?.textContent || '').replace(/\s+/g, ' ').trim(),
+        deadline: m ? `${m[1]}-${pad(m[2])}-${pad(m[3])} ${pad(m[4])}:${m[5]}` : rTxt.replace('결제기한:', '').trim(),
+      });
+    });
+    return items;
+  }
+
+  let _payWatchStarted = false;
+  function watchPayDeadline() {
+    if (_payWatchStarted || window !== window.top) return;
+    _payWatchStarted = true;
+    let tries = 0;
+    const timer = setInterval(() => {
+      const items = readReservedItems();
+      if (items.length || ++tries >= 20) {
+        clearInterval(timer);
+        console.log('[KTX 도우미] 예약 정보:', items);
+        if (items.length) {
+          try { chrome.runtime.sendMessage({ type: 'payInfo', items }).catch(() => {}); } catch (e) {}
+        }
+      }
+    }, 500);
+  }
+
   function onUrlChange() {
     const url = location.href;
     const bar = document.getElementById('__ktx_quickbar');
@@ -737,6 +812,8 @@
       if (startBtn) startBtn.style.display = 'none';
       // setQuickStatus('done')이 🔔 + 애니메이션까지 처리
       setQuickStatus('done');
+      watchRefundPopup();
+      watchPayDeadline();
 
     } else if (url.includes('ticket/search/list')) {
       // list 페이지: 퀵바 생성 또는 초기화

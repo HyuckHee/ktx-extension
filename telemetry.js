@@ -1,0 +1,80 @@
+// telemetry.js - 사용 통계 전송 (background.js에서 importScripts로 로드)
+// 보내는 것: 사용자 구분값(해시), 카카오 회원번호 끝 4자리, 이벤트, 버전, 열차/날짜/구간, 시도 횟수
+// 보내지 않는 것: 카카오 회원번호 전체, 닉네임, 이메일, 전화번호, 좌석번호, 가격, 결제기한
+// 팝업의 "사용 통계 보내기" 체크를 끄면 전송하지 않음 (기본: 켜짐)
+
+const TELEMETRY_TABLE = 'ktx_usage_events';
+const TELEMETRY_SALT = 'ktx-extension-usage-v1'; // 해시 구분용 고정값 (비밀 아님)
+
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// 카카오 연결 시 회원번호로 구분값 생성 → 원래 번호는 저장하지 않음
+async function telemetrySetKakaoUser(kakaoId) {
+  const id = String(kakaoId);
+  await chrome.storage.local.set({
+    ktxUser: { hash: await sha256Hex(`${TELEMETRY_SALT}:kakao:${id}`), tail: id.slice(-4), kakao: true },
+  });
+}
+
+async function telemetryClearKakaoUser() {
+  await chrome.storage.local.remove('ktxUser');
+}
+
+// 사용자 구분값: 카카오 연결 → 회원번호 해시 / 미연결 → 설치ID 해시
+async function telemetryUser() {
+  const { ktxUser, ktxInstallId } = await chrome.storage.local.get(['ktxUser', 'ktxInstallId']);
+  if (ktxUser?.hash) return ktxUser;
+  let installId = ktxInstallId;
+  if (!installId) {
+    installId = crypto.randomUUID();
+    await chrome.storage.local.set({ ktxInstallId: installId });
+  }
+  return { hash: await sha256Hex(`${TELEMETRY_SALT}:install:${installId}`), tail: null, kakao: false };
+}
+
+async function telemetryEnabled() {
+  const c = self.KTX_CONFIG || {};
+  if (!c.SUPABASE_URL || !c.SUPABASE_ANON_KEY) return false;
+  const { ktxTelemetryOff } = await chrome.storage.local.get('ktxTelemetryOff');
+  return !ktxTelemetryOff;
+}
+
+// 실패해도 예매 흐름에 영향 없도록 조용히 처리
+async function sendUsage(event, extra = {}) {
+  try {
+    if (!(await telemetryEnabled())) return;
+    const c = self.KTX_CONFIG;
+    const u = await telemetryUser();
+    const clip = (v, n) => (v == null || v === '' ? null : String(v).slice(0, n));
+    const row = {
+      event,
+      user_hash: u.hash,
+      user_tail: u.tail,
+      kakao_linked: !!u.kakao,
+      version: chrome.runtime.getManifest().version,
+      reserve_type: extra.reserveType || null,
+      train: clip(extra.train, 30),
+      travel_date: clip(extra.date, 30),
+      route: clip(extra.route, 60),
+      attempts: Number.isFinite(extra.attempts) ? extra.attempts : null,
+      duration_sec: Number.isFinite(extra.durationSec) ? Math.max(0, Math.round(extra.durationSec)) : null,
+      reason: clip(extra.reason, 60),
+    };
+    const res = await fetch(`${c.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/${TELEMETRY_TABLE}`, {
+      method: 'POST',
+      headers: {
+        apikey: c.SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${c.SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify(row),
+    });
+    if (!res.ok) console.warn('[KTX 통계] 전송 실패', res.status, await res.text().catch(() => ''));
+  } catch (e) {
+    console.warn('[KTX 통계] 전송 오류', e.message);
+  }
+}

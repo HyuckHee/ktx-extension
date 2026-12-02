@@ -49,6 +49,23 @@
     .log-entry.success { color:#00e676; }
     .log-entry.warn { color:#ffb300; }
     .log-entry.error { color:#ff5252; }
+    .kakao-box { background:#0d1a30; border:1px solid #1e3050; border-radius:6px; padding:8px; margin-bottom:10px; font-size:11px; color:#b8c8dc; }
+    .kakao-row { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+    .kakao-btn { background:#fee500; color:#191919; border:none; border-radius:4px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer; }
+    .kakao-btn.sub { background:#1e3050; color:#b8c8dc; font-weight:normal; }
+    .kakao-btn:disabled { opacity:.5; cursor:default; }
+    #kakaoMsg { margin-top:6px; font-size:10px; word-break:break-all; }
+    .hist-head { display:flex; align-items:center; justify-content:space-between; margin:14px 0 6px; }
+    .hist-btns button { background:#1e3050; color:#b8c8dc; border:none; border-radius:4px; padding:3px 6px; font-size:10px; cursor:pointer; margin-left:3px; }
+    .hist-btns button:hover { background:#2a4570; }
+    .hist-box { background:#070d1a; border:1px solid #1e3050; border-radius:6px; max-height:150px; overflow-y:auto; padding:6px 8px; font-size:10px; line-height:1.6; }
+    .hist-item { padding:4px 0; border-bottom:1px solid #12203a; color:#b8c8dc; }
+    .hist-item:last-child { border-bottom:none; }
+    .hist-item b { color:#00e676; font-weight:500; }
+    .hist-item .w { color:#ffb300; }
+    .hist-item .sub { color:#6a88a8; }
+    .stat-note { font-size:10px; color:#6a88a8; line-height:1.6; margin-top:10px; border-top:1px solid #12203a; padding-top:8px; }
+    .stat-note label { color:#b8c8dc; cursor:pointer; display:flex; align-items:center; gap:4px; margin-bottom:2px; }
   </style>
 </head>
 <body>
@@ -74,9 +91,34 @@
       · 예약대기: 매진 시 예약대기 신청
     </div>
 
+    <div class="kakao-box">
+      <div class="kakao-row">
+        <span>💬 카톡 알림: <b id="kakaoState">확인 중...</b></span>
+        <span>
+          <button class="kakao-btn" id="kakaoConnectBtn">카카오 연결</button>
+          <button class="kakao-btn sub" id="kakaoTestBtn">테스트</button>
+          <button class="kakao-btn sub" id="kakaoOffBtn">해제</button>
+        </span>
+      </div>
+      <div id="kakaoMsg"></div>
+    </div>
+
     <div class="log-label">실행 로그</div>
     <div class="log-box" id="logBox">
       <div class="log-entry">시작 버튼을 눌러주세요.</div>
+    </div>
+    <div class="hist-head">
+      <div class="log-label" style="margin:0">예약 기록 <span id="histCount"></span></div>
+      <div class="hist-btns">
+        <button id="histCsvBtn" title="예약 기록을 엑셀용 CSV로 저장">CSV</button>
+        <button id="logTxtBtn" title="실행 로그를 텍스트 파일로 저장">로그</button>
+        <button id="histClearBtn" title="예약 기록 전체 삭제">삭제</button>
+      </div>
+    </div>
+    <div class="hist-box" id="histBox"><div class="hist-item sub">아직 예약 기록이 없습니다.</div></div>
+    <div class="stat-note">
+      <label><input type="checkbox" id="telemetryChk" checked> 사용 통계 보내기</label>
+      서비스 개선을 위해 이용 기록(카카오 회원번호 끝 4자리, 이용 시각, 시도 횟수, 예약한 열차·날짜·구간)을 개발자에게 보냅니다. 회원번호 전체·닉네임·전화번호·좌석·결제 정보는 보내지 않습니다.
     </div>
   </div>
 

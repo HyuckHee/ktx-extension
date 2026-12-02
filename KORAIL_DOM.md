@@ -114,3 +114,26 @@ input#startDate
 62 | ITX-마음 1015| wait           | 예약대기
 63 | ITX-마음 1015| spe            | -
 ```
+
+---
+
+# 예약 완료 페이지 DOM 구조
+
+조사일: 2026-12-02
+페이지: korail.com/ticket/reservation/detail (예약 직후 자동 이동, 미결제 예약 목록)
+
+```
+.tckWrap > ul > li.tckList
+├── .flag_wrap
+│   ├── .blind  "KTX"
+│   ├── .num    "001"
+│   └── .dt     "2026년12월05일(토)"
+├── .data_box
+│   ├── h3.txt_bk  "서울 → 부산 (05:13 ~ 07:50)"
+│   ├── p.s_txt    "일반실 18호차 4A (역방향)"
+│   └── p.r_txt    "결제기한: 2026. 12. 02. 12:21"
+└── .price_box > .inner > button "예약취소" / "장바구니"
+```
+
+- 결제기한이 지난 예약은 목록에서 자동 삭제됨. 미결제 예약이 여러 건이면 tckList가 여러 개
+- 진입 시 "환불(반환) 위약금 안내" ReactModal이 뜸 (`.ReactModal__Content` 안 `.tit`에 '위약금', 확인 버튼 `.btnWrap .btn_bn-blue`, 닫기 `.btn_close`)
