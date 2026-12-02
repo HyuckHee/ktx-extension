@@ -32,14 +32,6 @@ function sendAttempt(n) {
 function stopSearch(reason = '중지됨') {
   if (!isRunning) return;
   isRunning = false;
-  // 사용 통계: 탐색 종료
-  chrome.storage.local.get('ktxStartAt').then(({ ktxStartAt }) => {
-    sendUsage('search_stop', {
-      attempts: attemptCount,
-      durationSec: ktxStartAt ? (Date.now() - ktxStartAt) / 1000 : null,
-      reason: String(reason).replace(/[^\p{L}\p{N} ]/gu, '').trim(),
-    });
-  });
   if (searchInterval) { clearInterval(searchInterval); searchInterval = null; }
   chrome.storage.local.set({ ktxRunning: false });
   saveLog(reason, 'warn');
@@ -211,6 +203,7 @@ let _notifying = false;
 async function notifyReserved() {
   if (_notifying) return;
   _notifying = true;
+  const reservedAt = Date.now(); // 결제기한 대기(최대 10초) 전에 기록
   try {
     let r = await chrome.storage.local.get(['ktxKakaoSent', 'ktxHistorySaved']);
     if (r.ktxKakaoSent && r.ktxHistorySaved) return;
@@ -228,7 +221,9 @@ async function notifyReserved() {
       try { await saveHistory(r); } catch (e) { saveLog(`기록 저장 실패: ${e.message}`, 'error'); }
       // 사용 통계: 예약 성공
       const d = r.ktxLastDetail || {}, it = pickReservedItem(r.ktxPayItems, d) || {};
+      const { ktxStartAt } = await chrome.storage.local.get('ktxStartAt');
       sendUsage('reserved', {
+        durationSec: ktxStartAt ? (reservedAt - ktxStartAt) / 1000 : null,
         reserveType: r.ktxLastWaiting ? '예약대기' : '예약',
         train: it.train || d.train, date: it.date || d.date, route: it.route || d.route,
         attempts: r.ktxAttempts || attemptCount,
@@ -320,13 +315,12 @@ function startSearch(restored = false) {
   attemptCount = 0;
   logs.length = 0;
   chrome.storage.local.set({ ktxKakaoSent: false, ktxHistorySaved: false, ktxPayItems: null });
-  // 사용 통계: 탐색 시작 (서비스 워커 재시작으로 복원된 경우는 제외)
+  // 탐색 시작 시각 기록 (예약 성공 통계의 소요 시간 계산용, 서비스 워커 재시작 복원은 제외)
   if (!restored) {
     chrome.storage.local.set({ ktxStartAt: Date.now() });
     (async () => {
       const { ktxKakao, ktxUser } = await chrome.storage.local.get(['ktxKakao', 'ktxUser']);
       if (ktxKakao && !ktxUser) await kakaoSyncUser().catch(() => {}); // 업데이트 전 연결한 사용자
-      sendUsage('search_start');
     })();
   }
   saveLog('탐색 시작', 'info');
