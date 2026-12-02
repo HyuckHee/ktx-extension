@@ -80,7 +80,9 @@ async function sendUsage(event, extra = {}) {
     // → 예전 anon 키(eyJ...로 시작하는 JWT)일 때만 Bearer로 함께 보냄
     if (key.startsWith('eyJ')) headers.Authorization = `Bearer ${key}`;
 
-    const res = await fetch(`${c.SUPABASE_URL.trim().replace(/\/$/, '')}/rest/v1/${TELEMETRY_TABLE}`, {
+    // SUPABASE_URL에 '/rest/v1' 등 경로가 붙어 있어도 동작하도록 origin만 사용 (PGRST125 방지)
+    const base = new URL(c.SUPABASE_URL.trim()).origin;
+    const res = await fetch(`${base}/rest/v1/${TELEMETRY_TABLE}`, {
       method: 'POST',
       headers,
       body: JSON.stringify(row),
