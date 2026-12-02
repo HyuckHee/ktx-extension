@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "KTX 자동 예매 도우미",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAm0a9wkfRSvu82DVr8UN8+LUogjXUUKVX0mWR+RSBOsJhVMXCmUdMpfUxY7QE/K5keoM/9PD+VW2XFUCNaCIxZ8Z7UdYQnav0GbWElEiYmOPkRwJfYFBqSqAwj8t2GFqavs788x/HFH/JfGvgbRmsEXON37LmOkI17vXF6vPV6DPuA25re4vW1sMigkqZS5pO97hmUOGHxOKFlqOMPyOPGPA78j8KXLmQ99UyLgF9AF9+DRQwz6PO/P8fTpUvyJOfIU2aTERH5udqDsXbytjyT7CnNoevtCQebUOMDn3KbLh7opO7kKuV9ThLDXiSlwCuIBoWj5tP+z39ydwPfY3MhQIDAQAB",
   "description": "코레일 KTX 빈자리 자동 감지 및 선택 도우미",
   "permissions": [

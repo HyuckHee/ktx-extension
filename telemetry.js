@@ -35,9 +35,16 @@ async function telemetryUser() {
   return { hash: await sha256Hex(`${TELEMETRY_SALT}:install:${installId}`), tail: null, kakao: false };
 }
 
+let _telemetryConfigWarned = false;
 async function telemetryEnabled() {
   const c = self.KTX_CONFIG || {};
-  if (!c.SUPABASE_URL || !c.SUPABASE_ANON_KEY) return false;
+  if (!c.SUPABASE_URL || !c.SUPABASE_ANON_KEY) {
+    if (!_telemetryConfigWarned && typeof saveLog === 'function') {
+      _telemetryConfigWarned = true;
+      saveLog('📊 통계 미설정: config.js에 SUPABASE_URL / SUPABASE_ANON_KEY가 없습니다.', 'info');
+    }
+    return false;
+  }
   const { ktxTelemetryOff } = await chrome.storage.local.get('ktxTelemetryOff');
   return !ktxTelemetryOff;
 }
@@ -63,18 +70,28 @@ async function sendUsage(event, extra = {}) {
       duration_sec: Number.isFinite(extra.durationSec) ? Math.max(0, Math.round(extra.durationSec)) : null,
       reason: clip(extra.reason, 60),
     };
-    const res = await fetch(`${c.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/${TELEMETRY_TABLE}`, {
+    const key = c.SUPABASE_ANON_KEY.trim();
+    const headers = {
+      apikey: key,
+      'Content-Type': 'application/json',
+      Prefer: 'return=minimal',
+    };
+    // 새 publishable 키(sb_publishable_...)는 JWT가 아니라서 Authorization 헤더에 넣으면 'Invalid JWT'로 거부됨
+    // → 예전 anon 키(eyJ...로 시작하는 JWT)일 때만 Bearer로 함께 보냄
+    if (key.startsWith('eyJ')) headers.Authorization = `Bearer ${key}`;
+
+    const res = await fetch(`${c.SUPABASE_URL.trim().replace(/\/$/, '')}/rest/v1/${TELEMETRY_TABLE}`, {
       method: 'POST',
-      headers: {
-        apikey: c.SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${c.SUPABASE_ANON_KEY}`,
-        'Content-Type': 'application/json',
-        Prefer: 'return=minimal',
-      },
+      headers,
       body: JSON.stringify(row),
     });
-    if (!res.ok) console.warn('[KTX 통계] 전송 실패', res.status, await res.text().catch(() => ''));
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      console.warn('[KTX 통계] 전송 실패', res.status, body);
+      if (typeof saveLog === 'function') saveLog(`📊 통계 전송 실패 (${res.status}) ${body.slice(0, 80)}`, 'error');
+    }
   } catch (e) {
     console.warn('[KTX 통계] 전송 오류', e.message);
+    if (typeof saveLog === 'function') saveLog(`📊 통계 전송 오류: ${e.message}`, 'error');
   }
 }
